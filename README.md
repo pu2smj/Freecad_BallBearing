@@ -1,2 +1,7 @@
 # Freecad_BallBearing
 Ball bearing script to use in freecad
+
+Parametric models available:
+
+'607', '608', '609','6000', '6001', '6002','6003',
+'6004', '6005','6006','6007','6008', '6009', '6010'
