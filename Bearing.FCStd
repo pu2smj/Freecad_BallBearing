@@ -1,0 +1,139 @@
+#---------------------------------------------------------------------
+# Script : Rolanmentos
+# Date   : jan/2026
+# Version: 1.00.08
+# Author : Original script by Martin Demmelbauer
+#          Corrections and improvements made by Renato A Silva
+#---------------------------------------------------------------------
+
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+from math import pi, sin, cos
+from PySide import QtGui
+
+# Dados DIN 625-1 (completos para rolamentos comuns)
+# name = nome
+# d    = furo interno
+# D    = diâmetro externo
+# b    = largura
+# D1   = diâmetro externo do anel externo
+# d1   = diâmetro interno do anel interno
+# rmin = raio de concordância
+# dm   = diâmetro médio da pista
+# db   = diâmetro da esfera
+# nb   = número de esferas
+#
+# [NAME]     [d]    [D]     [b]   [D1]  [d1]  [rmin] [dm]   [db] [nb] 
+groove_bearings = [
+    ['607',  7.00, 19.00,  6.00, 15.50, 10.60, 0.30, 12.90, 3.50, 7],
+    ['608',  8.00, 22.00,  7.00, 18.00, 12.40, 0.30, 15.00, 3.97, 7],
+    ['609',  9.00, 24.00,  7.00, 19.60, 14.00, 0.30, 16.70, 3.97, 8],
+    ['6000',10.00, 26.00,  8.00, 21.40, 14.70, 0.30, 18.00, 4.76, 7],
+    ['6001',12.00, 28.00,  8.00, 23.50, 16.70, 0.30, 20.00, 4.76, 8],
+    ['6002',15.00, 32.00,  9.00, 26.90, 20.50, 0.30, 23.50, 4.76, 9],
+    ['6003',17.00, 35.00, 10.00, 29.50, 22.70, 0.30, 26.00, 4.76, 10],
+    ['6004',20.00, 42.00, 12.00, 35.50, 26.60, 0.60, 31.00, 6.35, 9],
+    ['6005',25.00, 47.00, 12.00, 40.20, 32.00, 0.60, 36.00, 6.35, 10],
+    ['6006',30.00, 55.00, 13.00, 47.20, 38.30, 1.00, 42.50, 7.00, 11],
+    ['6007',35.00, 62.00, 14.00, 53.30, 43.20, 1.00, 48.40, 7.94, 11],
+    ['6008',40.00, 68.00, 15.00, 59.10, 49.30, 1.00, 54.20, 7.94, 12],
+    ['6009',45.00, 75.00, 16.00, 65.50, 54.20, 1.00, 60.00, 8.50, 13],
+    ['6010',50.00, 80.00, 16.00, 70.10, 59.80, 1.00, 65.00, 8.50, 14],
+]
+
+# Criar uma lista apenas com os nomes para o menu
+names = [item[0] for item in groove_bearings]
+
+# Abrir caixa de diálogo simples
+bearing_choice, ok = QtGui.QInputDialog.getItem(None, "Seletor de Rolamento", 
+                                                "Escolha o modelo DIN 625-1:", 
+                                                names, 0, False)
+
+if ok and bearing_choice:
+    # Encontrar o índice do item selecionado
+    listindex = names.index(bearing_choice)
+    # O restante do script segue aqui...
+else:
+    App.Console.PrintMessage("Geração cancelada pelo usuário.\n")
+    # Interromper execução se necessário
+		
+		
+name = groove_bearings[listindex][0]
+d, D, b, D1, d1, rmin, dm, db, nb = groove_bearings[listindex][1:10]
+
+doc = App.newDocument(f"Bearing_{name}")
+# Container para Assembly
+bearing_container = doc.addObject("App::Part", f"Bearing_{name}")
+
+# Parâmetros de Refinamento
+osculation = 0.50
+race_radius = dm * osculation
+rm = db / 1.75
+
+def make_ring_refined(outer_r, inner_r, height, chamfer_dist):
+    # Cria o anel base
+    ocyl = Part.makeCylinder(outer_r, height)
+    icyl = Part.makeCylinder(inner_r, height)
+    ring = ocyl.cut(icyl)
+    
+    # Aplica chanfros em todas as arestas externas e internas das faces planas
+    # O método 'makeChamfer' é muito mais limpo que usar cones
+    edges_to_chamfer = []
+    tolerance=0.001
+    for edge in ring.Edges:
+        if hasattr(edge.Curve, 'Center'):
+            circle_center = edge.Curve.Center
+			# Verifica se o centro está na base (z ≈ 0) ou no topo (z ≈ height)
+            if (abs(circle_center.z - 0) < tolerance or 
+                abs(circle_center.z - height) < tolerance):
+                edges_to_chamfer.append(edge)
+    # Aplica o chanfro apenas se houver arestas válidas
+    if edges_to_chamfer:
+        try:
+            ring = ring.makeChamfer(chamfer_dist, edges_to_chamfer)
+            print(f"Chanfro aplicado em {len(edges_to_chamfer)} arestas")
+        except Exception as e:
+            print(f"Erro ao aplicar chanfro: {e}")
+    
+    return ring
+
+# 1. Anel Interno
+inner_base = make_ring_refined(d1/2.0, d/2.0, b, rmin)
+raceway_torus = Part.makeTorus(race_radius, rm)
+raceway_torus.translate(App.Vector(0, 0, b/2.0))
+inner_final = inner_base.cut(raceway_torus)
+
+inner_obj = doc.addObject("Part::Feature", "InnerRing")
+inner_obj.Shape = inner_final
+bearing_container.addObject(inner_obj)
+
+# 2. Anel Externo
+outer_base = make_ring_refined(D/2.0, D1/2.0, b, rmin)
+outer_final = outer_base.cut(raceway_torus) # Usa o mesmo toro
+
+outer_obj = doc.addObject("Part::Feature", "OuterRing")
+outer_obj.Shape = outer_final
+bearing_container.addObject(outer_obj)
+
+# 3. Esferas
+rm = dm / 2.0
+for i in range(nb):
+    angle = 2 * pi * i / nb
+    pos = App.Vector(rm * cos(angle), rm * sin(angle), b/2.0)
+    sphere = Part.makeSphere(db/2.0, pos)
+    ball = doc.addObject("Part::Feature", f"Ball_{i+1:02d}")
+    ball.Shape = sphere
+    bearing_container.addObject(ball)
+
+doc.recompute()
+
+# Visual Aesthetics
+inner_obj.ViewObject.ShapeColor = (0.8, 0.8, 0.82)
+outer_obj.ViewObject.ShapeColor = (0.7, 0.7, 0.72)
+for obj in bearing_container.OutList:
+    obj.ViewObject.Deviation = 0.01 # Deixa as curvas suaves
+	
+App.Console.PrintMessage(f"Rolamento {name} finalizado com geometria precisa.\n")
+
+#-----------------------------------------------------------------------------------
